@@ -79,7 +79,7 @@ func ForView(id ViewID, cmd tea.Cmd) tea.Cmd {
 			return nil
 		// Root-owned messages pass through unwrapped, so the root
 		// model keeps handling navigation and quit.
-		case SwitchViewMsg, PopViewMsg, tea.QuitMsg:
+		case SwitchViewMsg, PopViewMsg, CopyToClipboardMsg, tea.QuitMsg:
 			return msg
 		// The runtime unpacks BatchMsg before Update sees it; wrap
 		// every command inside so none of the results lose their tag.
@@ -93,4 +93,12 @@ func ForView(id ViewID, cmd tea.Cmd) tea.Cmd {
 			return ViewMsg{To: id, Msg: msg}
 		}
 	}
+}
+
+type CopyToClipboardMsg struct {
+	Text string
+}
+
+func CopyToClipboard(text string) tea.Cmd {
+	return func() tea.Msg { return CopyToClipboardMsg{Text: text} }
 }

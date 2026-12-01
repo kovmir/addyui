@@ -115,6 +115,8 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.history = m.history[:len(m.history)-1]
 		// Deliver the payload.
 		return m.updateChild(m.active, msg.With)
+	case views.CopyToClipboardMsg:
+		return m, tea.SetClipboard(msg.Text)
 	// Send window resize message to all views.
 	case tea.WindowSizeMsg:
 		var cmds []tea.Cmd
