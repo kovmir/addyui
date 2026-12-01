@@ -11,9 +11,10 @@ import (
 
 const helpText = `ALIAS LIST        enter details · c create · R recipients · space toggle active · p pin · d delete
                   x forget (twice) · f pin filter · v state filter · / search
-                  r refetch · h/l or arrows page · esc back · q quit
+                  s send to (copy address) · r refetch · h/l or arrows page · esc back · q quit
 
-ALIAS DETAILS     j/k interactive row · J/K scroll · space act on row · p/n prev/next alias · esc back · q quit
+ALIAS DETAILS     j/k interactive row · J/K scroll · space act on row · p/n prev/next alias
+                  s send to (copy address) · esc back · q quit
 
 NEW ALIAS         space edit field · enter submit · esc back · q quit
 

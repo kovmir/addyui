@@ -15,6 +15,36 @@ import (
 
 // This file implements code shared between the alias screens.
 
+// sendToAddress combines an alias email and a recipient email into the
+// "send to" address the user types into a mail client: the recipient is
+// folded into the alias local part, its @ replaced by =. So
+// "alice@mailer.example" and "bob@inbox.example" become
+// "alice+bob=inbox.example@mailer.example".
+func sendToAddress(aliasEmail, recipient string) (string, error) {
+	at := strings.LastIndex(aliasEmail, "@")
+	if at <= 0 || at == len(aliasEmail)-1 {
+		return "", fmt.Errorf("alias email %q has no @", aliasEmail)
+	}
+	if !strings.Contains(recipient, "@") {
+		return "", fmt.Errorf("recipient %q has no @", recipient)
+	}
+	local, domain := aliasEmail[:at], aliasEmail[at+1:]
+	return local + "+" + strings.ReplaceAll(recipient, "@", "=") + "@" + domain, nil
+}
+
+// composeSendTo turns the prompted recipient into the "send to" address
+// of the given alias. It returns the status line to display and the
+// command that copies the address to the clipboard. The command is nil
+// when the recipient is invalid; the caller shows the status either way.
+func composeSendTo(aliasEmail, recipient string) (string, tea.Cmd) {
+	recipient = strings.TrimSpace(recipient)
+	addr, err := sendToAddress(aliasEmail, recipient)
+	if err != nil {
+		return fmt.Sprintf("send to: %s", err), nil
+	}
+	return fmt.Sprintf("copied %s", addr), CopyToClipboard(addr)
+}
+
 // verifiedRecipientsLoadedMsg carries the result of the verified
 // recipients fetch used to fill the recipients picker on the alias
 // screens. aliasID is the alias the fetch was requested for; it is

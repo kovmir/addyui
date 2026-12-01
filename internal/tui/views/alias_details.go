@@ -49,6 +49,11 @@ type AliasDetailsModel struct {
 	descEditor    textinput.Model // Description editor.
 	descIsEditing bool
 
+	// "s" prompts for a recipient email and copies the combined
+	// "send to" address of the shown alias to the clipboard.
+	sendInput     textinput.Model
+	sendIsEditing bool
+
 	// Recipients table picker.
 	recipientsPicker    table.Model     // Recipients selector.
 	recipientsAvail     []recipient     // Available recipients for the picker.
@@ -93,6 +98,12 @@ func NewAliasDetailsModel(client *api.ClientWithResponses) AliasDetailsModel {
 	// See: https://github.com/charmbracelet/bubbles/issues/779
 	input.SetWidth(20)
 
+	send := textinput.New()
+	send.Placeholder = "recipient email"
+	send.Prompt = "send to: "
+	send.CharLimit = 200
+	send.SetWidth(20)
+
 	p := table.New(
 		table.WithColumns([]table.Column{
 			{Title: "SEL", Width: 3},
@@ -107,6 +118,7 @@ func NewAliasDetailsModel(client *api.ClientWithResponses) AliasDetailsModel {
 		client:           client,
 		table:            t,
 		descEditor:       input,
+		sendInput:        send,
 		recipientsPicker: p,
 		recipientsSel:    map[string]bool{},
 	}
@@ -128,6 +140,7 @@ func (m AliasDetailsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Show all rows without scrolling when they fit.
 		m.table.SetHeight(min(detailRowCount()+1, max(msg.Height-1, 3)))
 		m.descEditor.SetWidth(max(msg.Width-2, 20))
+		m.sendInput.SetWidth(max(msg.Width-2, 20))
 		m.recipientsPicker.SetWidth(msg.Width)
 		m.recipientsPicker.SetColumns([]table.Column{
 			{Title: "SEL", Width: 4},
@@ -140,6 +153,7 @@ func (m AliasDetailsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// A fresh entry: drop any transient state from the last visit.
 		m.recipientsIsEditing = false
 		m.descIsEditing = false
+		m.sendIsEditing = false
 		m.status = ""
 		m.dirty = false
 		m.recipientsSel = map[string]bool{}
@@ -232,6 +246,24 @@ func (m AliasDetailsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 
+		// While the send-to prompt is open it consumes all keys,
+		// except the two that leave it.
+		if m.sendIsEditing {
+			switch msg.String() {
+			case "enter": // copy the composed address
+				m.sendIsEditing = false
+				m.sendInput.Blur()
+				return m, m.composeSendTo()
+			case "esc": // discard the prompt
+				m.sendIsEditing = false
+				m.sendInput.Blur()
+				return m, nil
+			}
+			var cmd tea.Cmd
+			m.sendInput, cmd = m.sendInput.Update(msg)
+			return m, cmd
+		}
+
 		switch msg.String() {
 		// Display TUI help.
 		case "f1":
@@ -264,6 +296,15 @@ func (m AliasDetailsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "space":
 			return m, m.interact(m.table.Cursor())
+		// Copy the "send to" address of the shown alias.
+		case "s":
+			if m.index >= 0 && m.index < len(m.aliases) {
+				m.sendIsEditing = true
+				m.sendInput.SetValue("")
+				cmd := m.sendInput.Focus()
+				m.sendInput.CursorEnd()
+				return m, cmd
+			}
 		}
 
 		// The arrow keys and every other key go to the table.
@@ -272,6 +313,18 @@ func (m AliasDetailsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	return m, nil
+}
+
+// composeSendTo copies the "send to" address of the shown alias to the
+// clipboard and reports the result in the status line. Nothing changes
+// server-side, so it does not mark the model dirty.
+func (m *AliasDetailsModel) composeSendTo() tea.Cmd {
+	if m.index < 0 || m.index >= len(m.aliases) {
+		return nil
+	}
+	status, cmd := composeSendTo(str(m.aliases[m.index].Email), m.sendInput.Value())
+	m.status = status
+	return cmd
 }
 
 // move steps to the neighboring alias, clamped to the list bounds.
@@ -530,7 +583,9 @@ func (m AliasDetailsModel) View() tea.View {
 		fmt.Fprintf(&b, " - %s", m.status)
 	}
 
-	if m.descIsEditing {
+	if m.sendIsEditing {
+		fmt.Fprintf(&b, "\n\n%s", m.sendInput.View())
+	} else if m.descIsEditing {
 		fmt.Fprintf(&b, "\n\n%s", m.descEditor.View())
 	} else if m.recipientsIsEditing {
 		fmt.Fprintf(&b, "\n\n%s", m.recipientsPicker.View())

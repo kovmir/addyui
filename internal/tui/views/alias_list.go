@@ -135,6 +135,11 @@ type AliasListModel struct {
 	searching   bool   // Whether the search field is active.
 	searchInput textinput.Model
 
+	// "s" prompts for a recipient email and copies the combined
+	// "send to" address of the selected alias to the clipboard.
+	sendPrompting      bool // Whether the send-to prompt is active.
+	sendRecipientInput textinput.Model
+
 	// The user must hit the forget key twice in a row to forget an alias.
 	forgetArm  bool   // Has the use pressed the forget key once?
 	forgetName string // Alias email shown in the forget confirmation prompt.
@@ -162,6 +167,12 @@ func NewAliasListModel(client *api.ClientWithResponses, initialSearch string, in
 	// See: https://github.com/charmbracelet/bubbles/issues/779
 	searchInput.SetWidth(20)
 
+	sendInput := textinput.New()
+	sendInput.Placeholder = "recipient email"
+	sendInput.Prompt = "send to: "
+	sendInput.CharLimit = 200
+	sendInput.SetWidth(20)
+
 	km := table.DefaultKeyMap()
 	t := table.New(
 		table.WithColumns([]table.Column{
@@ -179,16 +190,17 @@ func NewAliasListModel(client *api.ClientWithResponses, initialSearch string, in
 	)
 
 	return AliasListModel{
-		client:      client,
-		loading:     true,
-		table:       t,
-		page:        1,
-		pageSize:    pageSize,
-		stateFilter: initialFilter,
-		pinFilter:   pinAll,
-		searchTerm:  initialSearch,
-		searchInput: searchInput,
-		fetchSeq:    0,
+		client:             client,
+		loading:            true,
+		table:              t,
+		page:               1,
+		pageSize:           pageSize,
+		stateFilter:        initialFilter,
+		pinFilter:          pinAll,
+		searchTerm:         initialSearch,
+		searchInput:        searchInput,
+		sendRecipientInput: sendInput,
+		fetchSeq:           0,
 	}
 }
 
@@ -233,6 +245,23 @@ func (m AliasListModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			var cmd tea.Cmd
 			m.searchInput, cmd = m.searchInput.Update(msg)
+			return m, cmd
+		}
+
+		// While the send-to prompt is open it consumes all the keys.
+		if m.sendPrompting {
+			switch msg.String() {
+			case "enter":
+				m.sendPrompting = false
+				m.sendRecipientInput.Blur()
+				return m, m.composeSendTo()
+			case "esc":
+				m.sendPrompting = false
+				m.sendRecipientInput.Blur()
+				return m, nil
+			}
+			var cmd tea.Cmd
+			m.sendRecipientInput, cmd = m.sendRecipientInput.Update(msg)
 			return m, cmd
 		}
 
@@ -327,6 +356,15 @@ func (m AliasListModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.searchInput.CursorEnd()
 			m.updateTableSize()
 			return m, cmd
+		// Copy the "send to" address of the selected alias.
+		case "s":
+			if _, ok := m.selected(); ok {
+				m.sendPrompting = true
+				m.sendRecipientInput.SetValue("")
+				cmd := m.sendRecipientInput.Focus()
+				m.sendRecipientInput.CursorEnd()
+				return m, cmd
+			}
 		}
 		// The rest is consumed by the table...
 		var cmd tea.Cmd
@@ -391,6 +429,19 @@ func (m AliasListModel) selected() (api.Alias, bool) {
 	return m.aliases[i], true
 }
 
+// composeSendTo copies the "send to" address of the alias under the
+// table cursor to the clipboard and reports the result in the status
+// line. Nothing changes server-side, so no refetch is needed.
+func (m *AliasListModel) composeSendTo() tea.Cmd {
+	a, ok := m.selected()
+	if !ok {
+		return nil
+	}
+	status, cmd := composeSendTo(str(a.Email), m.sendRecipientInput.Value())
+	m.status = status
+	return cmd
+}
+
 func (m AliasListModel) View() tea.View {
 	var b strings.Builder
 
@@ -405,9 +456,12 @@ func (m AliasListModel) View() tea.View {
 		b.WriteString(m.table.View())
 	}
 
-	if m.searching {
+	switch {
+	case m.searching:
 		fmt.Fprintf(&b, "\n\n%s", m.searchInput.View())
-	} else {
+	case m.sendPrompting:
+		fmt.Fprintf(&b, "\n\n%s", m.sendRecipientInput.View())
+	default:
 		fmt.Fprintf(&b, "\n\n%d/%d aliases", m.table.Cursor()+1, len(m.aliases))
 	}
 
