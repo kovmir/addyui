@@ -508,24 +508,24 @@ func (m AliasListModel) fetchAliases() tea.Cmd {
 		defer cancel()
 
 		params := &api.GetAllAliasesParams{
-			PageSize:   ptr(m.pageSize),
-			PageNumber: ptr(m.page),
+			PageSize:   new(m.pageSize),
+			PageNumber: new(m.page),
 		}
 
 		switch m.pinFilter {
 		case pinPinned:
-			params.FilterPinned = ptr("true")
+			params.FilterPinned = new("true")
 		case pinUnpinned:
-			params.FilterPinned = ptr("false")
+			params.FilterPinned = new("false")
 		}
 
 		switch m.stateFilter {
 		case StateAll:
-			params.FilterDeleted = ptr("with")
+			params.FilterDeleted = new("with")
 		case StateActive:
-			params.FilterActive = ptr("true")
+			params.FilterActive = new("true")
 		case StateDeleted:
-			params.FilterDeleted = ptr("only")
+			params.FilterDeleted = new("only")
 		}
 		// stateActiveInactive is the API default, thus no handler.
 
@@ -535,7 +535,7 @@ func (m AliasListModel) fetchAliases() tea.Cmd {
 
 		// Ask for the recipients list so the details view can show
 		// them without another API call.
-		params.With = ptr("recipients")
+		params.With = new("recipients")
 
 		// Restrict the list to one recipient's aliases when the
 		// recipient details screen asked for it.

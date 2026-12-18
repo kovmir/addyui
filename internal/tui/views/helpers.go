@@ -49,10 +49,6 @@ func apiError(err error, resp apiResponse) error {
 	return nil
 }
 
-// ptr returns a pointer to v, so optional API fields can be set in
-// composite literals.
-func ptr[T any](v T) *T { return &v }
-
 // str safely dereferences an optional string field.
 func str(s *string) string {
 	if s == nil {

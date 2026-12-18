@@ -374,7 +374,7 @@ func (m AliasCreateModel) submit() tea.Cmd {
 
 		body := api.CreateNewAliasJSONRequestBody{
 			Domain: domain,
-			Format: ptr(format),
+			Format: new(format),
 		}
 		if d := strings.TrimSpace(description); d != "" {
 			body.Description = &d

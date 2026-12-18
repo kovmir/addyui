@@ -334,14 +334,14 @@ func (m RecipientListModel) fetchRecipients() tea.Cmd {
 
 		// The alias counts power the ALIASES column.
 		params := &api.GetAllRecipientsParams{
-			FilterAliasCount: ptr("true"),
+			FilterAliasCount: new("true"),
 		}
 
 		switch m.verifiedFilter {
 		case verifyVerified:
-			params.FilterVerified = ptr("true")
+			params.FilterVerified = new("true")
 		case verifyUnverified:
-			params.FilterVerified = ptr("false")
+			params.FilterVerified = new("false")
 		}
 		// verifyAll is the API default, thus no handler.
 

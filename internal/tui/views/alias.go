@@ -68,8 +68,8 @@ func fetchVerifiedRecipients(client *api.ClientWithResponses, aliasID string) te
 		// Only verified recipients can receive mail; the alias count
 		// is not needed for the picker.
 		params := &api.GetAllRecipientsParams{
-			FilterVerified:   ptr("true"),
-			FilterAliasCount: ptr("false"),
+			FilterVerified:   new("true"),
+			FilterAliasCount: new("false"),
 		}
 
 		resp, err := client.GetAllRecipientsWithResponse(ctx, params)
