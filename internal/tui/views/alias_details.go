@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/table"
 	"charm.land/bubbles/v2/textinput"
@@ -90,29 +89,9 @@ func NewAliasDetailsModel(client *api.ClientWithResponses) AliasDetailsModel {
 		table.WithStyles(tableStyles()),
 	)
 
-	input := textinput.New()
-	input.Placeholder = "description"
-	input.Prompt = "description: "
-	input.CharLimit = 200
-	// bubbles v2.2.1 bug: textinput does not display .Placeholder unless .width is non-zero.
-	// See: https://github.com/charmbracelet/bubbles/issues/779
-	input.SetWidth(20)
-
-	send := textinput.New()
-	send.Placeholder = "recipient email"
-	send.Prompt = "send to: "
-	send.CharLimit = 200
-	send.SetWidth(20)
-
-	p := table.New(
-		table.WithColumns([]table.Column{
-			{Title: "SEL", Width: 3},
-			{Title: "RECIPIENT", Width: 40},
-		}),
-		table.WithFocused(true),
-		table.WithHeight(1), // Grows when recipients arrive.
-		table.WithStyles(tableStyles()),
-	)
+	input := newInput("description: ", "description", 200)
+	send := newInput("send to: ", "recipient email", 200)
+	p := newRecipientsPicker()
 
 	return AliasDetailsModel{
 		client:           client,
@@ -141,11 +120,7 @@ func (m AliasDetailsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.table.SetHeight(min(detailRowCount()+1, max(msg.Height-1, 3)))
 		m.descEditor.SetWidth(max(msg.Width-2, 20))
 		m.sendInput.SetWidth(max(msg.Width-2, 20))
-		m.recipientsPicker.SetWidth(msg.Width)
-		m.recipientsPicker.SetColumns([]table.Column{
-			{Title: "SEL", Width: 4},
-			{Title: "RECIPIENT", Width: max(msg.Width-4, 20)},
-		})
+		resizeRecipientsPicker(&m.recipientsPicker, msg.Width)
 
 	case aliasSelectedMsg:
 		m.aliases = msg.aliases
@@ -196,10 +171,13 @@ func (m AliasDetailsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.status = msg.op
 		m.dirty = true
-		for i := range m.aliases {
-			if msg.alias != nil && *m.aliases[i].Id == *msg.alias.Id {
-				m.aliases[i] = *msg.alias
-				break
+		if msg.alias != nil {
+			aliasID := str(msg.alias.Id)
+			for i := range m.aliases {
+				if str(m.aliases[i].Id) == aliasID {
+					m.aliases[i] = *msg.alias
+					break
+				}
 			}
 		}
 		m.syncRows()
@@ -352,24 +330,7 @@ var interactiveRowIndices = []int{
 // first and last interactive rows, so the cursor never rests on a row
 // space cannot act on.
 func (m *AliasDetailsModel) moveCursorInteractive(delta int) {
-	cur := m.table.Cursor()
-	next := cur
-	if delta > 0 {
-		for _, row := range interactiveRowIndices {
-			if row > cur {
-				next = row
-				break
-			}
-		}
-	} else {
-		for i := len(interactiveRowIndices) - 1; i >= 0; i-- {
-			if row := interactiveRowIndices[i]; row < cur {
-				next = row
-				break
-			}
-		}
-	}
-	m.table.SetCursor(next)
+	m.table.SetCursor(nextInteractiveRow(interactiveRowIndices, m.table.Cursor(), delta))
 }
 
 // interact starts the interaction of the row under the cursor: editing
@@ -416,7 +377,7 @@ func (m AliasDetailsModel) updateDescription(description string) tea.Cmd {
 		return nil
 	}
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := apiContext()
 		defer cancel()
 
 		resp, err := m.client.UpdateASpecificAliasWithResponse(ctx, id,
@@ -442,7 +403,7 @@ func (m AliasDetailsModel) toggleActive(a *api.Alias) tea.Cmd {
 	}
 	activate := a.Active == nil || !*a.Active
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := apiContext()
 		defer cancel()
 
 		if err := setAliasActive(ctx, m.client, id, activate); err != nil {
@@ -460,7 +421,7 @@ func (m AliasDetailsModel) togglePin(a *api.Alias) tea.Cmd {
 	}
 	pin := a.Pinned == nil || !*a.Pinned
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := apiContext()
 		defer cancel()
 
 		if err := setAliasPin(ctx, m.client, id, pin); err != nil {
@@ -481,7 +442,7 @@ func (m AliasDetailsModel) toggleDeleted(a *api.Alias) tea.Cmd {
 		return m.restoreCmd(id, "restored alias")
 	}
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := apiContext()
 		defer cancel()
 
 		if err := setAliasDeleted(ctx, m.client, id, true); err != nil {
@@ -494,7 +455,7 @@ func (m AliasDetailsModel) toggleDeleted(a *api.Alias) tea.Cmd {
 // restoreCmd restores a deleted alias and refreshes the snapshot.
 func (m AliasDetailsModel) restoreCmd(id, op string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := apiContext()
 		defer cancel()
 
 		if err := setAliasDeleted(ctx, m.client, id, false); err != nil {
@@ -521,7 +482,7 @@ func (m AliasDetailsModel) applyRecipients() tea.Cmd {
 		}
 	}
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := apiContext()
 		defer cancel()
 
 		resp, err := m.client.UpdateRecipientsForASpecificAliasWithResponse(ctx,
@@ -556,16 +517,7 @@ func (m AliasDetailsModel) refreshMsg(ctx context.Context, id, op string) tea.Ms
 // syncPicker refreshes the recipients picker rows and height after a
 // recipient was toggled or the list was fetched.
 func (m *AliasDetailsModel) syncPicker() {
-	rows := make([]table.Row, 0, len(m.recipientsAvail))
-	for _, r := range m.recipientsAvail {
-		selected := ""
-		if m.recipientsSel[r.id] {
-			selected = "+"
-		}
-		rows = append(rows, table.Row{selected, r.email})
-	}
-	m.recipientsPicker.SetRows(rows)
-	m.recipientsPicker.SetHeight(len(rows) + 1) // header + rows
+	syncPickerRows(&m.recipientsPicker, m.recipientsAvail, m.recipientsSel)
 }
 
 // syncRows refreshes the table rows after the alias snapshot changed.

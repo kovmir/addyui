@@ -165,3 +165,136 @@ func TestPinAliasMissingID(t *testing.T) {
 		t.Errorf("pin without id status = %d, want 422", rec.Code)
 	}
 }
+
+func TestUpdateAliasDescription(t *testing.T) {
+	t.Parallel()
+
+	s := New(WithAliases([]Alias{
+		{ID: "a", Email: "a@example.com", Active: true},
+	}))
+
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/aliases/a",
+		strings.NewReader(`{"description": "new text"}`))
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/aliases/a status = %d, want 200", rec.Code)
+	}
+
+	aliases := getAliases(t, s, "")
+	if len(aliases) != 1 || str(aliases[0].Description) != "new text" {
+		t.Errorf("description after patch = %v, want \"new text\"", aliases[0].Description)
+	}
+
+	// A missing alias is a 404.
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/aliases/does-not-exist",
+		strings.NewReader(`{"description": "x"}`))
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("patch of a missing alias status = %d, want 404", rec.Code)
+	}
+}
+
+func TestDeleteRestoreForgetAlias(t *testing.T) {
+	t.Parallel()
+
+	s := New(WithAliases([]Alias{
+		{ID: "a", Email: "a@example.com", Active: true},
+		{ID: "b", Email: "b@example.com", Active: true},
+	}))
+
+	// Soft delete: 204 without body, hidden from the default list.
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/aliases/a", nil)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /api/v1/aliases/a status = %d, want 204", rec.Code)
+	}
+	if rec.Body.Len() != 0 {
+		t.Errorf("204 response carries a body: %q", rec.Body.String())
+	}
+	assertIDs(t, aliasIDs(getAliases(t, s, "")), []string{"b"})
+	// ...but still visible with filter[deleted]=with.
+	assertIDs(t, aliasIDs(getAliases(t, s, "?filter[deleted]=with")), []string{"a", "b"})
+
+	// Restore brings it back into the default list.
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/aliases/a/restore", nil)
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/aliases/a/restore status = %d, want 200", rec.Code)
+	}
+	assertIDs(t, aliasIDs(getAliases(t, s, "")), []string{"a", "b"})
+
+	// Forget removes the alias permanently.
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/aliases/a/forget", nil)
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /api/v1/aliases/a/forget status = %d, want 204", rec.Code)
+	}
+	assertIDs(t, aliasIDs(getAliases(t, s, "?filter[deleted]=with")), []string{"b"})
+}
+
+func TestUpdateAliasRecipients(t *testing.T) {
+	t.Parallel()
+
+	s := New(WithAliases([]Alias{
+		{ID: "a", Email: "a@example.com", Active: true},
+	}), WithRecipients([]Recipient{
+		{ID: "r1", Email: "one@example.com"},
+		{ID: "r2", Email: "two@example.com"},
+	}))
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/alias-recipients",
+		strings.NewReader(`{"alias_id": "a", "recipient_ids": ["r2"]}`))
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("POST /api/v1/alias-recipients status = %d, want 204", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/aliases/a", nil))
+	var resp singleResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode alias response: %v", err)
+	}
+	if len(resp.Data.Recipients) != 1 || resp.Data.Recipients[0].ID != "r2" {
+		t.Errorf("alias recipients = %+v, want only r2", resp.Data.Recipients)
+	}
+
+	// Unknown recipient ids are dropped; unknown aliases are a 404.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/alias-recipients",
+		strings.NewReader(`{"alias_id": "a", "recipient_ids": ["r1", "ghost"]}`))
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("POST /api/v1/alias-recipients status = %d, want 204", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/aliases/a", nil))
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode alias response: %v", err)
+	}
+	if len(resp.Data.Recipients) != 1 || resp.Data.Recipients[0].ID != "r1" {
+		t.Errorf("alias recipients = %+v, want only r1", resp.Data.Recipients)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/alias-recipients",
+		strings.NewReader(`{"alias_id": "does-not-exist", "recipient_ids": []}`))
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("recipients update of a missing alias status = %d, want 404", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/alias-recipients",
+		strings.NewReader(`{"recipient_ids": ["r1"]}`))
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("recipients update without alias id status = %d, want 422", rec.Code)
+	}
+}

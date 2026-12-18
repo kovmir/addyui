@@ -26,6 +26,10 @@ const (
 	verifyUnverified                // Unverified only.
 )
 
+// verifiedFilterOrder defines the order in which the verified filter
+// cycles.
+var verifiedFilterOrder = []verifiedFilter{verifyAll, verifyVerified, verifyUnverified}
+
 // label returns the display name of the verified filter.
 func (f verifiedFilter) label() string {
 	switch f {
@@ -97,13 +101,7 @@ func (m *RecipientListModel) updateTableSize() {
 
 // NewRecipientListModel builds the recipient list screen.
 func NewRecipientListModel(client *api.ClientWithResponses) RecipientListModel {
-	emailInput := textinput.New()
-	emailInput.Placeholder = "recipient@example.com"
-	emailInput.Prompt = "email: "
-	emailInput.CharLimit = 200
-	// bubbles v2.2.1 bug: textinput does not display .Placeholder unless .width is non-zero.
-	// See: https://github.com/charmbracelet/bubbles/issues/779
-	emailInput.SetWidth(20)
+	emailInput := newInput("email: ", "recipient@example.com", 200)
 
 	km := table.DefaultKeyMap()
 	t := table.New(
@@ -218,7 +216,7 @@ func (m RecipientListModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		// Cycle verified filter.
 		case "f":
-			m.verifiedFilter = (m.verifiedFilter + 1) % 3
+			m.verifiedFilter = nextInCycle(verifiedFilterOrder, m.verifiedFilter)
 			return m, m.refetch()
 		// Refetch recipients.
 		case "r":
@@ -283,7 +281,7 @@ func (m RecipientListModel) View() tea.View {
 
 	if m.creating {
 		fmt.Fprintf(&b, "\n\n%s", m.emailInput.View())
-	} else {
+	} else if len(m.recipients) > 0 {
 		fmt.Fprintf(&b, "\n\n%d/%d recipients", m.table.Cursor()+1, len(m.recipients))
 	}
 
@@ -335,24 +333,21 @@ func (m RecipientListModel) fetchRecipients() tea.Cmd {
 		defer cancel()
 
 		// The alias counts power the ALIASES column.
-		withAliasCount := "true"
 		params := &api.GetAllRecipientsParams{
-			FilterAliasCount: &withAliasCount,
+			FilterAliasCount: ptr("true"),
 		}
 
 		switch m.verifiedFilter {
 		case verifyVerified:
-			v := "true"
-			params.FilterVerified = &v
+			params.FilterVerified = ptr("true")
 		case verifyUnverified:
-			v := "false"
-			params.FilterVerified = &v
+			params.FilterVerified = ptr("false")
 		}
 		// verifyAll is the API default, thus no handler.
 
 		resp, err := m.client.GetAllRecipientsWithResponse(ctx, params)
-		if err != nil {
-			return recipientsListLoadedMsg{err: fmt.Errorf("request failed: %w", err), seq: m.fetchSeq}
+		if err := apiError(err, resp); err != nil {
+			return recipientsListLoadedMsg{err: err, seq: m.fetchSeq}
 		}
 		if resp.JSON200 == nil || resp.JSON200.Data == nil {
 			return recipientsListLoadedMsg{err: fmt.Errorf("unexpected response: %s", resp.Status()), seq: m.fetchSeq}

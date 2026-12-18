@@ -215,9 +215,9 @@ func TestFormatLabelsCoverCycleOrder(t *testing.T) {
 func TestDescribeError(t *testing.T) {
 	t.Parallel()
 
-	// wrap mimics the "request failed: %w" wrapping used by the
-	// commands in this package, so the tests cover the same error
-	// chain the views receive at runtime.
+	// wrap mimics errors that arrive with extra layers of wrapping
+	// (for example from a middleware or client wrapper): the views
+	// pass such chains to describeError, which must unwrap them.
 	wrap := func(err error) error { return fmt.Errorf("request failed: %w", err) }
 
 	tests := []struct {

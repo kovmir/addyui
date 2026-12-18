@@ -187,6 +187,17 @@ func New(opts ...Option) *Server {
 	// Alias details: GET /api/v1/aliases/{id}
 	mux.HandleFunc("GET /api/v1/aliases/{id}", s.getAlias)
 
+	// Alias management: update description (PATCH), soft delete
+	// (DELETE), restore, forget.
+	mux.HandleFunc("PATCH /api/v1/aliases/{id}", s.updateAlias)
+	mux.HandleFunc("DELETE /api/v1/aliases/{id}", s.deleteAlias)
+	mux.HandleFunc("PATCH /api/v1/aliases/{id}/restore", s.restoreAlias)
+	mux.HandleFunc("DELETE /api/v1/aliases/{id}/forget", s.forgetAlias)
+
+	// Recipients attached to an alias: POST /api/v1/alias-recipients
+	// replaces the alias's recipient list.
+	mux.HandleFunc("POST /api/v1/alias-recipients", s.updateAliasRecipients)
+
 	// Activate: POST /api/v1/active-aliases (the id travels in the body)
 	mux.HandleFunc("POST /api/v1/active-aliases", s.activateAlias)
 
@@ -381,7 +392,7 @@ func (s *Server) filterAliases(r *http.Request) []Alias {
 		if search != "" &&
 			!strings.Contains(a.Email, search) &&
 			!strings.Contains(a.LocalPart, search) &&
-			!strings.Contains(strVal(a.Description), search) {
+			!strings.Contains(str(a.Description), search) {
 			continue
 		}
 		if deleted == "only" && a.DeletedAt == nil {
@@ -424,7 +435,7 @@ func aliasHasRecipient(a Alias, recipientID string) bool {
 	return false
 }
 
-func strVal(s *string) string {
+func str(s *string) string {
 	if s == nil {
 		return ""
 	}
@@ -472,6 +483,116 @@ func (s *Server) getAlias(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, singleResponse{Data: a})
 			return
 		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"message": "not found"})
+}
+
+// updateAlias answers PATCH /api/v1/aliases/{id}, setting the
+// description.
+func (s *Server) updateAlias(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Description *string `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": "invalid body"})
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.aliases {
+		if s.aliases[i].ID == id {
+			if body.Description != nil {
+				s.aliases[i].Description = body.Description
+				s.aliases[i].UpdatedAt = ts(0)
+			}
+			writeJSON(w, http.StatusOK, singleResponse{Data: s.aliases[i]})
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"message": "not found"})
+}
+
+// deleteAlias answers DELETE /api/v1/aliases/{id} with a soft delete:
+// the alias stays in the list and can be restored later.
+func (s *Server) deleteAlias(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.aliases {
+		if s.aliases[i].ID == id {
+			s.aliases[i].DeletedAt = new(ts(0))
+			s.aliases[i].UpdatedAt = ts(0)
+			writeJSON(w, http.StatusNoContent, nil)
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"message": "not found"})
+}
+
+// restoreAlias answers PATCH /api/v1/aliases/{id}/restore, clearing the
+// soft-delete marker.
+func (s *Server) restoreAlias(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.aliases {
+		if s.aliases[i].ID == id {
+			s.aliases[i].DeletedAt = nil
+			s.aliases[i].UpdatedAt = ts(0)
+			writeJSON(w, http.StatusOK, singleResponse{Data: s.aliases[i]})
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"message": "not found"})
+}
+
+// forgetAlias answers DELETE /api/v1/aliases/{id}/forget, removing the
+// alias permanently.
+func (s *Server) forgetAlias(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.aliases {
+		if s.aliases[i].ID == id {
+			s.aliases = append(s.aliases[:i], s.aliases[i+1:]...)
+			writeJSON(w, http.StatusNoContent, nil)
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"message": "not found"})
+}
+
+// updateAliasRecipients answers POST /api/v1/alias-recipients,
+// replacing the recipients attached to the alias.
+func (s *Server) updateAliasRecipients(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AliasID      string   `json:"alias_id"`
+		RecipientIDs []string `json:"recipient_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.AliasID == "" {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": "missing alias id"})
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.aliases {
+		if s.aliases[i].ID != body.AliasID {
+			continue
+		}
+		attached := make([]Recipient, 0, len(body.RecipientIDs))
+		for _, rec := range s.recipients {
+			for _, rid := range body.RecipientIDs {
+				if rec.ID == rid {
+					attached = append(attached, rec)
+					break
+				}
+			}
+		}
+		s.aliases[i].Recipients = attached
+		s.aliases[i].UpdatedAt = ts(0)
+		writeJSON(w, http.StatusNoContent, nil)
+		return
 	}
 	writeJSON(w, http.StatusNotFound, map[string]string{"message": "not found"})
 }

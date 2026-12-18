@@ -89,20 +89,10 @@ func NewRecipientDetailsModel(client *api.ClientWithResponses) RecipientDetailsM
 		table.WithStyles(tableStyles()),
 	)
 
-	input := textinput.New()
-	input.Placeholder = "description"
-	input.Prompt = "description: "
-	input.CharLimit = 200
-	// bubbles v2.2.1 bug: textinput does not display .Placeholder unless .width is non-zero.
-	// See: https://github.com/charmbracelet/bubbles/issues/779
-	input.SetWidth(20)
+	input := newInput("description: ", "description", 200)
 
 	// An armored public key easily exceeds a thousand characters.
-	key := textinput.New()
-	key.Placeholder = "-----BEGIN PGP PUBLIC KEY BLOCK-----"
-	key.Prompt = "key: "
-	key.CharLimit = 8192
-	key.SetWidth(20)
+	key := newInput("key: ", "-----BEGIN PGP PUBLIC KEY BLOCK-----", 8192)
 
 	return RecipientDetailsModel{
 		client:     client,
@@ -151,20 +141,22 @@ func (m RecipientDetailsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.status = msg.op
 		m.dirty = true
-		for i := range m.recipients {
-			if m.recipients[i].id == msg.recipient.id {
-				fresh := *msg.recipient
-				if msg.active != nil {
-					fresh.active = *msg.active
-				} else {
-					// The GET lacks the active flag; keep the model's
-					// current belief instead of a value captured when
-					// the command was created, which may be stale if
-					// another operation toggled active in the meantime.
-					fresh.active = m.recipients[i].active
+		if msg.recipient != nil {
+			for i := range m.recipients {
+				if m.recipients[i].id == msg.recipient.id {
+					fresh := *msg.recipient
+					if msg.active != nil {
+						fresh.active = *msg.active
+					} else {
+						// The GET lacks the active flag; keep the model's
+						// current belief instead of a value captured when
+						// the command was created, which may be stale if
+						// another operation toggled active in the meantime.
+						fresh.active = m.recipients[i].active
+					}
+					m.recipients[i] = fresh
+					break
 				}
-				m.recipients[i] = fresh
-				break
 			}
 		}
 		m.syncRows()
@@ -281,24 +273,7 @@ var recipientInteractiveRowIndices = []int{
 // first and last interactive rows, so the cursor never rests on a row
 // space cannot act on.
 func (m *RecipientDetailsModel) moveCursorInteractive(delta int) {
-	cur := m.table.Cursor()
-	next := cur
-	if delta > 0 {
-		for _, row := range recipientInteractiveRowIndices {
-			if row > cur {
-				next = row
-				break
-			}
-		}
-	} else {
-		for i := len(recipientInteractiveRowIndices) - 1; i >= 0; i-- {
-			if row := recipientInteractiveRowIndices[i]; row < cur {
-				next = row
-				break
-			}
-		}
-	}
-	m.table.SetCursor(next)
+	m.table.SetCursor(nextInteractiveRow(recipientInteractiveRowIndices, m.table.Cursor(), delta))
 }
 
 // interact starts the interaction of the row under the cursor: editing
@@ -416,194 +391,130 @@ func (m RecipientDetailsModel) resendVerification(r *recipient) tea.Cmd {
 	}
 }
 
-// toggleReplySend allows the recipient to reply/send from the user's
-// aliases if disallowed, and vice versa.
-func (m RecipientDetailsModel) toggleReplySend(r *recipient) tea.Cmd {
+// toggleFlag sends the paired endpoints for one recipient flag: the
+// POST form enables it, the DELETE form disables it, then the snapshot
+// is refreshed. name is used for the status line ("toggle <name>",
+// "toggled <name>").
+func (m RecipientDetailsModel) toggleFlag(r *recipient, enable bool, name string,
+	enableCall, disableCall func(ctx context.Context, id string) error) tea.Cmd {
+
 	id := r.id
 	if id == "" {
 		return nil
 	}
-	allow := !r.canReplySend
 	return func() tea.Msg {
 		ctx, cancel := apiContext()
 		defer cancel()
 
-		var err error
-		if allow {
-			var resp *api.AllowASpecificRecipientToReplysendFromYourAliasesResponse
-			resp, err = m.client.AllowASpecificRecipientToReplysendFromYourAliasesWithResponse(ctx,
+		call := disableCall
+		if enable {
+			call = enableCall
+		}
+		if err := call(ctx, id); err != nil {
+			return recipientDetailsActionDoneMsg{op: "toggle " + name, err: err}
+		}
+		return m.refreshMsg(ctx, id, "toggled "+name, nil)
+	}
+}
+
+// toggleReplySend allows the recipient to reply/send from the user's
+// aliases if disallowed, and vice versa.
+func (m RecipientDetailsModel) toggleReplySend(r *recipient) tea.Cmd {
+	return m.toggleFlag(r, !r.canReplySend, "reply/send",
+		func(ctx context.Context, id string) error {
+			resp, err := m.client.AllowASpecificRecipientToReplysendFromYourAliasesWithResponse(ctx,
 				&api.AllowASpecificRecipientToReplysendFromYourAliasesParams{},
 				api.AllowASpecificRecipientToReplysendFromYourAliasesJSONRequestBody{Id: id})
-			err = apiError(err, resp)
-		} else {
-			var resp *api.DisallowASpecificRecipientToReplysendFromYourAliasesResponse
-			resp, err = m.client.DisallowASpecificRecipientToReplysendFromYourAliasesWithResponse(ctx, id,
+			return apiError(err, resp)
+		},
+		func(ctx context.Context, id string) error {
+			resp, err := m.client.DisallowASpecificRecipientToReplysendFromYourAliasesWithResponse(ctx, id,
 				&api.DisallowASpecificRecipientToReplysendFromYourAliasesParams{})
-			err = apiError(err, resp)
-		}
-		if err != nil {
-			return recipientDetailsActionDoneMsg{op: "toggle reply/send", err: err}
-		}
-		return m.refreshMsg(ctx, id, "toggled reply/send", nil)
-	}
+			return apiError(err, resp)
+		})
 }
 
 // toggleEncryption turns PGP encryption for the recipient on or off.
 func (m RecipientDetailsModel) toggleEncryption(r *recipient) tea.Cmd {
-	id := r.id
-	if id == "" {
-		return nil
-	}
-	enable := !r.shouldEncrypt
-	return func() tea.Msg {
-		ctx, cancel := apiContext()
-		defer cancel()
-
-		var err error
-		if enable {
-			var resp *api.EnableEncryptionForASpecificRecipientResponse
-			resp, err = m.client.EnableEncryptionForASpecificRecipientWithResponse(ctx,
+	return m.toggleFlag(r, !r.shouldEncrypt, "encryption",
+		func(ctx context.Context, id string) error {
+			resp, err := m.client.EnableEncryptionForASpecificRecipientWithResponse(ctx,
 				&api.EnableEncryptionForASpecificRecipientParams{},
 				api.EnableEncryptionForASpecificRecipientJSONRequestBody{Id: id})
-			err = apiError(err, resp)
-		} else {
-			var resp *api.DisableEncryptionForASpecificRecipientResponse
-			resp, err = m.client.DisableEncryptionForASpecificRecipientWithResponse(ctx, id,
+			return apiError(err, resp)
+		},
+		func(ctx context.Context, id string) error {
+			resp, err := m.client.DisableEncryptionForASpecificRecipientWithResponse(ctx, id,
 				&api.DisableEncryptionForASpecificRecipientParams{})
-			err = apiError(err, resp)
-		}
-		if err != nil {
-			return recipientDetailsActionDoneMsg{op: "toggle encryption", err: err}
-		}
-		return m.refreshMsg(ctx, id, "toggled encryption", nil)
-	}
+			return apiError(err, resp)
+		})
 }
 
 // toggleInlineEncryption turns inline PGP encryption on or off.
 func (m RecipientDetailsModel) toggleInlineEncryption(r *recipient) tea.Cmd {
-	id := r.id
-	if id == "" {
-		return nil
-	}
-	enable := !r.inlineEncryption
-	return func() tea.Msg {
-		ctx, cancel := apiContext()
-		defer cancel()
-
-		var err error
-		if enable {
-			var resp *api.EnableInlinePGPInlineEncryptionForASpecificRecipientResponse
-			resp, err = m.client.EnableInlinePGPInlineEncryptionForASpecificRecipientWithResponse(ctx,
+	return m.toggleFlag(r, !r.inlineEncryption, "inline encryption",
+		func(ctx context.Context, id string) error {
+			resp, err := m.client.EnableInlinePGPInlineEncryptionForASpecificRecipientWithResponse(ctx,
 				&api.EnableInlinePGPInlineEncryptionForASpecificRecipientParams{},
 				api.EnableInlinePGPInlineEncryptionForASpecificRecipientJSONRequestBody{Id: id})
-			err = apiError(err, resp)
-		} else {
-			var resp *api.DisableInlinePGPInlineEncryptionForASpecificRecipientResponse
-			resp, err = m.client.DisableInlinePGPInlineEncryptionForASpecificRecipientWithResponse(ctx, id,
+			return apiError(err, resp)
+		},
+		func(ctx context.Context, id string) error {
+			resp, err := m.client.DisableInlinePGPInlineEncryptionForASpecificRecipientWithResponse(ctx, id,
 				&api.DisableInlinePGPInlineEncryptionForASpecificRecipientParams{})
-			err = apiError(err, resp)
-		}
-		if err != nil {
-			return recipientDetailsActionDoneMsg{op: "toggle inline encryption", err: err}
-		}
-		return m.refreshMsg(ctx, id, "toggled inline encryption", nil)
-	}
+			return apiError(err, resp)
+		})
 }
 
 // toggleProtectedHeaders turns hiding the subject in protected headers
 // on or off.
 func (m RecipientDetailsModel) toggleProtectedHeaders(r *recipient) tea.Cmd {
-	id := r.id
-	if id == "" {
-		return nil
-	}
-	enable := !r.protectedHeaders
-	return func() tea.Msg {
-		ctx, cancel := apiContext()
-		defer cancel()
-
-		var err error
-		if enable {
-			var resp *api.EnableProtectedHeadershideSubjectForASpecificRecipientResponse
-			resp, err = m.client.EnableProtectedHeadershideSubjectForASpecificRecipientWithResponse(ctx,
+	return m.toggleFlag(r, !r.protectedHeaders, "protected headers",
+		func(ctx context.Context, id string) error {
+			resp, err := m.client.EnableProtectedHeadershideSubjectForASpecificRecipientWithResponse(ctx,
 				&api.EnableProtectedHeadershideSubjectForASpecificRecipientParams{},
 				api.EnableProtectedHeadershideSubjectForASpecificRecipientJSONRequestBody{Id: id})
-			err = apiError(err, resp)
-		} else {
-			var resp *api.DisableProtectedHeadershideSubjectForASpecificRecipientResponse
-			resp, err = m.client.DisableProtectedHeadershideSubjectForASpecificRecipientWithResponse(ctx, id,
+			return apiError(err, resp)
+		},
+		func(ctx context.Context, id string) error {
+			resp, err := m.client.DisableProtectedHeadershideSubjectForASpecificRecipientWithResponse(ctx, id,
 				&api.DisableProtectedHeadershideSubjectForASpecificRecipientParams{})
-			err = apiError(err, resp)
-		}
-		if err != nil {
-			return recipientDetailsActionDoneMsg{op: "toggle protected headers", err: err}
-		}
-		return m.refreshMsg(ctx, id, "toggled protected headers", nil)
-	}
+			return apiError(err, resp)
+		})
 }
 
 // toggleRemovePgpKeys turns stripping PGP keys from outgoing mail on or
 // off.
 func (m RecipientDetailsModel) toggleRemovePgpKeys(r *recipient) tea.Cmd {
-	id := r.id
-	if id == "" {
-		return nil
-	}
-	enable := !r.removePgpKeys
-	return func() tea.Msg {
-		ctx, cancel := apiContext()
-		defer cancel()
-
-		var err error
-		if enable {
-			var resp *api.EnableRemovePGPKeysForASpecificRecipientResponse
-			resp, err = m.client.EnableRemovePGPKeysForASpecificRecipientWithResponse(ctx,
+	return m.toggleFlag(r, !r.removePgpKeys, "remove PGP keys",
+		func(ctx context.Context, id string) error {
+			resp, err := m.client.EnableRemovePGPKeysForASpecificRecipientWithResponse(ctx,
 				&api.EnableRemovePGPKeysForASpecificRecipientParams{},
 				api.EnableRemovePGPKeysForASpecificRecipientJSONRequestBody{Id: id})
-			err = apiError(err, resp)
-		} else {
-			var resp *api.DisableRemovePGPKeysForASpecificRecipientResponse
-			resp, err = m.client.DisableRemovePGPKeysForASpecificRecipientWithResponse(ctx, id,
+			return apiError(err, resp)
+		},
+		func(ctx context.Context, id string) error {
+			resp, err := m.client.DisableRemovePGPKeysForASpecificRecipientWithResponse(ctx, id,
 				&api.DisableRemovePGPKeysForASpecificRecipientParams{})
-			err = apiError(err, resp)
-		}
-		if err != nil {
-			return recipientDetailsActionDoneMsg{op: "toggle remove PGP keys", err: err}
-		}
-		return m.refreshMsg(ctx, id, "toggled remove PGP keys", nil)
-	}
+			return apiError(err, resp)
+		})
 }
 
 // toggleRemovePgpSignatures turns stripping PGP signatures from
 // outgoing mail on or off.
 func (m RecipientDetailsModel) toggleRemovePgpSignatures(r *recipient) tea.Cmd {
-	id := r.id
-	if id == "" {
-		return nil
-	}
-	enable := !r.removePgpSignatures
-	return func() tea.Msg {
-		ctx, cancel := apiContext()
-		defer cancel()
-
-		var err error
-		if enable {
-			var resp *api.EnableRemovePGPSignaturesForASpecificRecipientResponse
-			resp, err = m.client.EnableRemovePGPSignaturesForASpecificRecipientWithResponse(ctx,
+	return m.toggleFlag(r, !r.removePgpSignatures, "remove PGP signatures",
+		func(ctx context.Context, id string) error {
+			resp, err := m.client.EnableRemovePGPSignaturesForASpecificRecipientWithResponse(ctx,
 				&api.EnableRemovePGPSignaturesForASpecificRecipientParams{},
 				api.EnableRemovePGPSignaturesForASpecificRecipientJSONRequestBody{Id: id})
-			err = apiError(err, resp)
-		} else {
-			var resp *api.DisableRemovePGPSignaturesForASpecificRecipientResponse
-			resp, err = m.client.DisableRemovePGPSignaturesForASpecificRecipientWithResponse(ctx, id,
+			return apiError(err, resp)
+		},
+		func(ctx context.Context, id string) error {
+			resp, err := m.client.DisableRemovePGPSignaturesForASpecificRecipientWithResponse(ctx, id,
 				&api.DisableRemovePGPSignaturesForASpecificRecipientParams{})
-			err = apiError(err, resp)
-		}
-		if err != nil {
-			return recipientDetailsActionDoneMsg{op: "toggle remove PGP signatures", err: err}
-		}
-		return m.refreshMsg(ctx, id, "toggled remove PGP signatures", nil)
-	}
+			return apiError(err, resp)
+		})
 }
 
 // addPublicKey replaces the recipient's PGP public key.

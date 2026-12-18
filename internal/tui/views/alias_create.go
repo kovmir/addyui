@@ -3,10 +3,8 @@
 package views
 
 import (
-	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/table"
 	"charm.land/bubbles/v2/textinput"
@@ -81,7 +79,7 @@ type AliasCreateModel struct {
 	description string
 
 	pickerOpen bool
-	editing    int // row being edited; -1 when none
+	editing    bool // Description input open?
 
 	loading    bool
 	submitting bool // create request in flight; blocks re-submit
@@ -103,23 +101,9 @@ func NewAliasCreateModel(client *api.ClientWithResponses) AliasCreateModel {
 		table.WithStyles(tableStyles()),
 	)
 
-	input := textinput.New()
-	input.Placeholder = "value"
-	input.Prompt = "edit: "
-	input.CharLimit = 200
-	// bubbles v2.2.1 bug: textinput does not display .Placeholder unless .width is non-zero.
-	// See: https://github.com/charmbracelet/bubbles/issues/779
-	input.SetWidth(20)
-
-	p := table.New(
-		table.WithColumns([]table.Column{
-			{Title: "SEL", Width: 4},
-			{Title: "RECIPIENT", Width: 40},
-		}),
-		table.WithFocused(true),
-		table.WithHeight(1), // grows with the rows on syncPicker
-		table.WithStyles(tableStyles()),
-	)
+	// The only editable field is the description.
+	input := newInput("description: ", "description", 200)
+	p := newRecipientsPicker()
 
 	m := AliasCreateModel{
 		client:   client,
@@ -127,10 +111,7 @@ func NewAliasCreateModel(client *api.ClientWithResponses) AliasCreateModel {
 		picker:   p,
 		input:    input,
 		selected: map[string]bool{},
-		editing:  -1,
 		loading:  true,
-		err:      nil,
-		status:   "",
 	}
 	m.table.SetRows(m.rows())
 	return m
@@ -152,11 +133,7 @@ func (m AliasCreateModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		})
 		m.table.SetHeight(createRowCount + 1)
 		m.input.SetWidth(max(msg.Width-2, 20))
-		m.picker.SetWidth(msg.Width)
-		m.picker.SetColumns([]table.Column{
-			{Title: "SEL", Width: 4},
-			{Title: "RECIPIENT", Width: max(msg.Width-4, 20)},
-		})
+		resizeRecipientsPicker(&m.picker, msg.Width)
 
 	case aliasCreateOptionsMsg:
 		m.loading = false
@@ -224,16 +201,16 @@ func (m AliasCreateModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// While the input is open it consumes all keys, except the
 		// two that leave it.
-		if m.editing >= 0 {
+		if m.editing {
 			switch msg.String() {
 			case "enter": // commit the edited value
 				m.description = strings.TrimSpace(m.input.Value())
-				m.editing = -1
+				m.editing = false
 				m.input.Blur()
 				m.syncRows()
 				return m, nil
 			case "esc": // cancel editing, keep the old value
-				m.editing = -1
+				m.editing = false
 				m.input.Blur()
 				return m, nil
 			}
@@ -283,9 +260,8 @@ func (m *AliasCreateModel) interact(row int) tea.Cmd {
 	case createRowRecipients:
 		m.pickerOpen = true
 	case createRowDescription:
-		m.editing = row
+		m.editing = true
 		m.input.SetValue(m.description)
-		m.input.Prompt = "description: "
 		cmd := m.input.Focus()
 		m.input.CursorEnd()
 		return cmd
@@ -311,7 +287,7 @@ func (m AliasCreateModel) View() tea.View {
 		b.WriteString("\n\nLoading domain options...")
 	}
 
-	if m.editing >= 0 {
+	if m.editing {
 		fmt.Fprintf(&b, "\n\n%s", m.input.View())
 	} else if m.pickerOpen {
 		fmt.Fprintf(&b, "\n\n%s", m.picker.View())
@@ -350,16 +326,7 @@ func (m AliasCreateModel) recipientsSummary() string {
 // syncPicker refreshes the recipients picker rows and height after a
 // recipient was toggled or the list was fetched.
 func (m *AliasCreateModel) syncPicker() {
-	rows := make([]table.Row, 0, len(m.recipients))
-	for _, r := range m.recipients {
-		selected := ""
-		if m.selected[r.id] {
-			selected = "+"
-		}
-		rows = append(rows, table.Row{selected, r.email})
-	}
-	m.picker.SetRows(rows)
-	m.picker.SetHeight(len(rows) + 1) // header + rows
+	syncPickerRows(&m.picker, m.recipients, m.selected)
 }
 
 // syncRows refreshes the table rows after a value changed.
@@ -402,12 +369,12 @@ func (m AliasCreateModel) submit() tea.Cmd {
 	description := m.description
 
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := apiContext()
 		defer cancel()
 
 		body := api.CreateNewAliasJSONRequestBody{
 			Domain: domain,
-			Format: &format,
+			Format: ptr(format),
 		}
 		if d := strings.TrimSpace(description); d != "" {
 			body.Description = &d
@@ -423,8 +390,8 @@ func (m AliasCreateModel) submit() tea.Cmd {
 		}
 
 		resp, err := m.client.CreateNewAliasWithResponse(ctx, &api.CreateNewAliasParams{}, body)
-		if err != nil {
-			return aliasCreateDoneMsg{err: fmt.Errorf("request failed: %w", err)}
+		if err := apiError(err, resp); err != nil {
+			return aliasCreateDoneMsg{err: err}
 		}
 		if resp.JSON201 == nil {
 			return aliasCreateDoneMsg{err: fmt.Errorf("unexpected response: %s", resp.Status())}
@@ -437,12 +404,12 @@ func (m AliasCreateModel) submit() tea.Cmd {
 // new aliases together with the account's defaults.
 func (m AliasCreateModel) fetchDomains() tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := apiContext()
 		defer cancel()
 
 		resp, err := m.client.GetDomainOptionsWithResponse(ctx, &api.GetDomainOptionsParams{})
-		if err != nil {
-			return aliasCreateOptionsMsg{err: fmt.Errorf("request failed: %w", err)}
+		if err := apiError(err, resp); err != nil {
+			return aliasCreateOptionsMsg{err: err}
 		}
 		if resp.JSON200 == nil {
 			return aliasCreateOptionsMsg{err: fmt.Errorf("unexpected response: %s", resp.Status())}

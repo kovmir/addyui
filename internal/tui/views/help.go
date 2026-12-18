@@ -11,18 +11,18 @@ import (
 
 const helpText = `ALIAS LIST        enter details · c create · R recipients · space toggle active · p pin · d delete
                   x forget (twice) · f pin filter · v state filter · / search
-                  s send to (copy address) · r refetch · h/l or arrows page · esc back · q quit
+                  s send to (copy address) · r refetch · h/l or arrows page · esc back · f1 help · q quit
 
 ALIAS DETAILS     j/k interactive row · J/K scroll · space act on row · p/n prev/next alias
-                  s send to (copy address) · esc back · q quit
+                  s send to (copy address) · esc back · f1 help · q quit
 
-NEW ALIAS         space edit field · enter submit · esc back · q quit
+NEW ALIAS         space edit field · enter submit · esc back · f1 help · q quit
 
 RECIPIENT LIST    enter details · c create · space toggle active · x delete (twice) · f verified filter
-                  r refetch · esc back · q quit
+                  r refetch · esc back · f1 help · q quit
 
 RECIPIENT DETAILS j/k interactive row · J/K scroll · space act on row · p/n prev/next recipient
-                  space on Aliases opens its alias list · esc back · q quit
+                  space on Aliases opens its alias list · esc back · f1 help · q quit
 
 ENV VARS          ADDY_API_KEY addy api key · ADDY_BASE_URL addy api base url
                   ADDY_PAGE_SIZE how many aliases should be fetched in one api request`

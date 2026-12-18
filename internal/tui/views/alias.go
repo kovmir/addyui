@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -63,19 +62,19 @@ type verifiedRecipientsLoadedMsg struct {
 // drop stale responses for an alias it no longer shows.
 func fetchVerifiedRecipients(client *api.ClientWithResponses, aliasID string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := apiContext()
 		defer cancel()
 
-		verified := "true" // Only verified recipients can receive mail.
-		noAliasCount := "false"
+		// Only verified recipients can receive mail; the alias count
+		// is not needed for the picker.
 		params := &api.GetAllRecipientsParams{
-			FilterVerified:   &verified,
-			FilterAliasCount: &noAliasCount,
+			FilterVerified:   ptr("true"),
+			FilterAliasCount: ptr("false"),
 		}
 
 		resp, err := client.GetAllRecipientsWithResponse(ctx, params)
-		if err != nil {
-			return verifiedRecipientsLoadedMsg{aliasID: aliasID, err: fmt.Errorf("request failed: %w", err)}
+		if err := apiError(err, resp); err != nil {
+			return verifiedRecipientsLoadedMsg{aliasID: aliasID, err: err}
 		}
 		if resp.JSON200 == nil {
 			return verifiedRecipientsLoadedMsg{aliasID: aliasID, err: fmt.Errorf("unexpected response: %s", resp.Status())}

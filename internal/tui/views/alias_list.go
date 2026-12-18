@@ -3,10 +3,8 @@
 package views
 
 import (
-	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/table"
 	"charm.land/bubbles/v2/textinput"
@@ -28,6 +26,9 @@ const (
 	pinPinned
 	pinUnpinned
 )
+
+// pinFilterOrder defines the order in which the pin filter cycles.
+var pinFilterOrder = []pinFilter{pinAll, pinPinned, pinUnpinned}
 
 // label returns the display name of the pin filter.
 func (f pinFilter) label() string {
@@ -159,19 +160,8 @@ func (m *AliasListModel) updateTableSize() {
 // of aliases fetched per API request; it must be at most 100 (API max),
 // which config.Load enforces.
 func NewAliasListModel(client *api.ClientWithResponses, initialSearch string, initialFilter StateFilter, pageSize int) AliasListModel {
-	searchInput := textinput.New()
-	searchInput.Placeholder = "email or description"
-	searchInput.Prompt = "search: "
-	searchInput.CharLimit = 200
-	// bubbles v2.2.1 bug: textinput does not display .Placeholder unless .width is non-zero.
-	// See: https://github.com/charmbracelet/bubbles/issues/779
-	searchInput.SetWidth(20)
-
-	sendInput := textinput.New()
-	sendInput.Placeholder = "recipient email"
-	sendInput.Prompt = "send to: "
-	sendInput.CharLimit = 200
-	sendInput.SetWidth(20)
+	searchInput := newInput("search: ", "email or description", 200)
+	sendInput := newInput("send to: ", "recipient email", 200)
 
 	km := table.DefaultKeyMap()
 	t := table.New(
@@ -332,17 +322,12 @@ func (m AliasListModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.forgetAlias(a)
 		// Cycle pin filter.
 		case "f":
-			m.pinFilter = (m.pinFilter + 1) % 3
+			m.pinFilter = nextInCycle(pinFilterOrder, m.pinFilter)
 			m.page = 1
 			return m, m.refetch()
 		// Cycle view filter.
 		case "v":
-			for i, f := range cycleOrder {
-				if f == m.stateFilter {
-					m.stateFilter = cycleOrder[(i+1)%len(cycleOrder)]
-					break
-				}
-			}
+			m.stateFilter = nextInCycle(cycleOrder, m.stateFilter)
 			m.page = 1
 			return m, m.refetch()
 		// Refetch aliases.
@@ -461,7 +446,7 @@ func (m AliasListModel) View() tea.View {
 		fmt.Fprintf(&b, "\n\n%s", m.searchInput.View())
 	case m.sendPrompting:
 		fmt.Fprintf(&b, "\n\n%s", m.sendRecipientInput.View())
-	default:
+	case len(m.aliases) > 0:
 		fmt.Fprintf(&b, "\n\n%d/%d aliases", m.table.Cursor()+1, len(m.aliases))
 	}
 
@@ -523,31 +508,24 @@ func (m AliasListModel) fetchAliases() tea.Cmd {
 		defer cancel()
 
 		params := &api.GetAllAliasesParams{
-			PageSize:   new(int),
-			PageNumber: new(int),
+			PageSize:   ptr(m.pageSize),
+			PageNumber: ptr(m.page),
 		}
-		*params.PageSize = m.pageSize
-		*params.PageNumber = m.page
 
 		switch m.pinFilter {
 		case pinPinned:
-			t := "true"
-			params.FilterPinned = &t
+			params.FilterPinned = ptr("true")
 		case pinUnpinned:
-			f := "false"
-			params.FilterPinned = &f
+			params.FilterPinned = ptr("false")
 		}
 
 		switch m.stateFilter {
 		case StateAll:
-			w := "with"
-			params.FilterDeleted = &w
+			params.FilterDeleted = ptr("with")
 		case StateActive:
-			t := "true"
-			params.FilterActive = &t
+			params.FilterActive = ptr("true")
 		case StateDeleted:
-			o := "only"
-			params.FilterDeleted = &o
+			params.FilterDeleted = ptr("only")
 		}
 		// stateActiveInactive is the API default, thus no handler.
 
@@ -557,8 +535,7 @@ func (m AliasListModel) fetchAliases() tea.Cmd {
 
 		// Ask for the recipients list so the details view can show
 		// them without another API call.
-		with := "recipients"
-		params.With = &with
+		params.With = ptr("recipients")
 
 		// Restrict the list to one recipient's aliases when the
 		// recipient details screen asked for it.
@@ -567,8 +544,8 @@ func (m AliasListModel) fetchAliases() tea.Cmd {
 		}
 
 		resp, err := m.client.GetAllAliasesWithResponse(ctx, params)
-		if err != nil {
-			return aliasesLoadedMsg{err: fmt.Errorf("request failed: %w", err), seq: m.fetchSeq}
+		if err := apiError(err, resp); err != nil {
+			return aliasesLoadedMsg{err: err, seq: m.fetchSeq}
 		}
 		if resp.JSON200 == nil || resp.JSON200.Data == nil {
 			return aliasesLoadedMsg{err: fmt.Errorf("unexpected response: %s", resp.Status()), seq: m.fetchSeq}
@@ -599,7 +576,7 @@ func (m AliasListModel) toggleActive(a api.Alias) tea.Cmd {
 	}
 	activate := a.Active == nil || !*a.Active
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := apiContext()
 		defer cancel()
 
 		if err := setAliasActive(ctx, m.client, id, activate); err != nil {
@@ -617,7 +594,7 @@ func (m AliasListModel) togglePin(a api.Alias) tea.Cmd {
 	}
 	pin := a.Pinned == nil || !*a.Pinned
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := apiContext()
 		defer cancel()
 
 		if err := setAliasPin(ctx, m.client, id, pin); err != nil {
@@ -627,7 +604,8 @@ func (m AliasListModel) togglePin(a api.Alias) tea.Cmd {
 	}
 }
 
-// toggleDeleted restores the alias if it is deleted, and vice versa.
+// toggleDeleted restores the alias if it is deleted, and deletes it
+// otherwise.
 func (m AliasListModel) toggleDeleted(a api.Alias) tea.Cmd {
 	id := str(a.Id)
 	if id == "" {
@@ -635,7 +613,7 @@ func (m AliasListModel) toggleDeleted(a api.Alias) tea.Cmd {
 	}
 	restore := a.DeletedAt != nil
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := apiContext()
 		defer cancel()
 
 		if err := setAliasDeleted(ctx, m.client, id, !restore); err != nil {
@@ -655,7 +633,7 @@ func (m AliasListModel) forgetAlias(a api.Alias) tea.Cmd {
 		return nil
 	}
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := apiContext()
 		defer cancel()
 
 		resp, err := m.client.ForgetASpecificAliasWithResponse(ctx, id,
