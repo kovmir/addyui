@@ -3,11 +3,16 @@
 package views
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/kovmir/addyui/internal/api"
 	"github.com/kovmir/addyui/internal/mockaddy"
 )
 
@@ -230,5 +235,75 @@ func TestFetchDomains(t *testing.T) {
 	}
 	if opts.defaultFormat != mockaddy.DefaultAliasFormat {
 		t.Errorf("defaultFormat = %q, want %q", opts.defaultFormat, mockaddy.DefaultAliasFormat)
+	}
+}
+
+func TestSubmitSnapshotsRecipientSelection(t *testing.T) {
+	t.Parallel()
+
+	// The create command must send the recipient selection as it was
+	// when enter was pressed. While the request is in flight, Update
+	// keeps serving keys: the user can open the recipients picker and
+	// toggle a row, writing to the model's shared selected map. The
+	// command therefore snapshots the selection synchronously inside
+	// submit and never reads the map afterwards — reading it from the
+	// command goroutine would race with those writes (and crash on
+	// concurrent map access).
+	var body struct {
+		Domain       string   `json:"domain"`
+		Format       string   `json:"format"`
+		RecipientIds []string `json:"recipient_ids"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/aliases" {
+			http.Error(w, "unexpected request", http.StatusNotFound)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "invalid body", http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"data":{}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := api.New(srv.URL, "test-key")
+	if err != nil {
+		t.Fatalf("api.New() error = %v", err)
+	}
+
+	m := newTestCreateModel([]string{"a.com"})
+	m.client = client
+	m.recipients = []recipient{
+		{id: "r1", email: "a@example.com"},
+		{id: "r2", email: "b@example.com"},
+		{id: "r3", email: "c@example.com"},
+	}
+	m.selected = map[string]bool{"r1": true, "r2": true}
+
+	cmd := m.submit()
+	if cmd == nil {
+		t.Fatal("submit() returned no command for a ready form")
+	}
+
+	// Simulate the user toggling picker rows after the request went
+	// out: the shared map changes while the command is in flight.
+	m.selected["r1"] = false
+	m.selected["r3"] = true
+
+	msg := cmd() // run the tea.Cmd
+	done, ok := msg.(aliasCreateDoneMsg)
+	if !ok {
+		t.Fatalf("command produced %T, want aliasCreateDoneMsg", msg)
+	}
+	if done.err != nil {
+		t.Fatalf("aliasCreateDoneMsg error = %v", done.err)
+	}
+
+	want := []string{"r1", "r2"}
+	if !slices.Equal(body.RecipientIds, want) {
+		t.Errorf("sent recipient_ids = %v, want %v (the selection at submit time)", body.RecipientIds, want)
 	}
 }

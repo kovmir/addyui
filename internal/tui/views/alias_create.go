@@ -368,6 +368,18 @@ func (m AliasCreateModel) submit() tea.Cmd {
 	domain := m.currentDomain()
 	description := m.description
 
+	// Snapshot the selected recipient ids now. The command below runs
+	// on its own goroutine while Update stays free to serve keys, and
+	// toggling a picker row writes to m.selected; reading that shared
+	// map from the command would race with those writes. m.selected is
+	// only touched here, on the goroutine running Update.
+	ids := make([]string, 0, len(m.selected))
+	for _, r := range m.recipients {
+		if m.selected[r.id] {
+			ids = append(ids, r.id)
+		}
+	}
+
 	return func() tea.Msg {
 		ctx, cancel := apiContext()
 		defer cancel()
@@ -379,13 +391,7 @@ func (m AliasCreateModel) submit() tea.Cmd {
 		if d := strings.TrimSpace(description); d != "" {
 			body.Description = &d
 		}
-		if len(m.selected) > 0 {
-			ids := make([]string, 0, len(m.selected))
-			for _, r := range m.recipients {
-				if m.selected[r.id] {
-					ids = append(ids, r.id)
-				}
-			}
+		if len(ids) > 0 {
 			body.RecipientIds = &ids
 		}
 
